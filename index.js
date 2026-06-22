@@ -4,9 +4,13 @@ const qrcode = require("qrcode-terminal");
 const { chat, clearHistory, historyCount } = require("./services/ollama");
 const { webSearch } = require("./services/search");
 
-const ALLOWED = new Set(
+const ALLOWED_NUMBERS = new Set(
     (process.env.ALLOWED_NUMBERS || "").split(",").map(n => n.trim()).filter(Boolean)
 );
+const ALLOWED_GROUPS = new Set(
+    (process.env.ALLOWED_GROUPS || "").split(",").map(n => n.trim()).filter(Boolean)
+);
+const GROUP_TRIGGER = (process.env.GROUP_TRIGGER || "!v").toLowerCase();
 
 const cooldowns = new Map();
 const searchCooldowns = new Map();
@@ -36,22 +40,45 @@ client.on("ready", () => {
 client.on("message", async msg => {
     if (msg.from === "status@broadcast") return;
 
-    const senderId = msg.from.replace("@c.us", "").replace("@g.us", "");
+    const isGroup = msg.from.endsWith("@g.us");
     const chatId = msg.from;
-    const body = msg.body.trim();
+    const senderId = msg.author ? msg.author.replace("@c.us", "") : msg.from.replace("@c.us", "");
+    let body = msg.body.trim();
 
-    if (ALLOWED.size && !ALLOWED.has(senderId)) return;
+    // ── DMs: check allowed numbers ────────────────────────────────────────────
+    if (!isGroup) {
+        if (ALLOWED_NUMBERS.size && !ALLOWED_NUMBERS.has(senderId)) return;
+    }
 
-    // ── Commands ──────────────────────────────────────────────────────────────
+    // ── Groups: check whitelist + keyword trigger ─────────────────────────────
+    if (isGroup) {
+        if (ALLOWED_GROUPS.size && !ALLOWED_GROUPS.has(chatId)) return;
+        if (!body.toLowerCase().startsWith(GROUP_TRIGGER)) return;
+        body = body.slice(GROUP_TRIGGER.length).trim();
+        if (!body) return;
+    }
+
+    // ── !listgroups — helper to find group IDs ────────────────────────────────
+    if (body === "!listgroups") {
+        const chats = await client.getChats();
+        const groups = chats.filter(c => c.isGroup);
+        if (!groups.length) return msg.reply("No groups found.");
+        const list = groups.map(g => `*${g.name}*\n${g.id._serialized}`).join("\n\n");
+        return msg.reply(`Your groups:\n\n${list}`);
+    }
+
+    // ── !clear ────────────────────────────────────────────────────────────────
     if (body === "!clear") {
         clearHistory(chatId);
         return msg.reply("History cleared.");
     }
 
+    // ── !history ──────────────────────────────────────────────────────────────
     if (body === "!history") {
         return msg.reply(`*${historyCount(chatId)}* message(s) in history.`);
     }
 
+    // ── !search ───────────────────────────────────────────────────────────────
     if (body.startsWith("!search ")) {
         const query = body.slice(8).trim();
         if (!query) return msg.reply("Usage: !search <query>");
